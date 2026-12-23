@@ -25,9 +25,8 @@
 //   descriptor pools    `pools[VK_SUBS]` and the batch tables: R's alone while the recorder is on (allocations and
 //                       resets are packets); T's alone when off. The slot to use travels in the packet
 //   stand-in sets       `rset[]` is written by R (the real set, at the alloc packet) and read by R (bind / update
-//                       packets); T only hands out indices (`rset_next`, T's alone). An index is reused only
-//                       RSETS allocations later, by which time every packet that named it was recorded, since
-//                       packets run in order
+//                       packets); T only hands out indices (`rset_next`, T's alone). When the finite table is full,
+//                       T drains the recorder before reusing its slots, so every packet that named an old slot is done
 //   the queue           R's alone (submissions, presents); T uses it only after rec_drain (vkDeviceWaitIdle,
 //                       the heap import probe), when R is idle and nothing is queued
 //   Vulkan objects in   images, views, buffers, samplers, pipelines, layouts, query pools: created by T (or the build
@@ -482,8 +481,11 @@ static void alloc_set_run(const void *p) {
 VkDescriptorSet rec_alloc_set(int slot, VkDescriptorSetLayout layout) {
     if (on <= 0) return pools_alloc(&pools[slot], layout);
     ENQ_T0();
+    if (rset_next == RSETS) {
+        rec_drain();
+        rset_next = 0;
+    }
     uint32_t i = rset_next++;
-    if (i >= RSETS) FATAL("[vk] recorder descriptor stand-in table exhausted\n");
     AllocSetArgs *a = push(alloc_set_run, sizeof *a, 0);
     *a = (AllocSetArgs){layout, (uint32_t)slot, i};
     commit();
