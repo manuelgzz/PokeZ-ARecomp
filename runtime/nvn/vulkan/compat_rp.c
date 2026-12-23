@@ -178,7 +178,10 @@ static VkRenderPass render_pass(const RpKey *k) {  // (rp_lock held)
     VkRenderPass rp;
     VK_CHECK(vkCreateRenderPass(g_vk.dev, &ci, NULL, &rp));
     if (nrp < RP_TAB) rp_tab[nrp].k = *k, rp_tab[nrp++].rp = rp;
-    else { static int n; if (!n++) LOG("[vk] compat: more than %d render passes\n", RP_TAB); }
+    else {
+        vkDestroyRenderPass(g_vk.dev, rp, NULL);
+        FATAL("[vk] compatibility render-pass table exhausted (%d entries)\n", RP_TAB);
+    }
     return rp;
 }
 
@@ -264,8 +267,8 @@ void vkc_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
             fb_tab[free_slot].k = fk, fb_tab[free_slot].fb = fb, fb_tab[free_slot].used = fb_tab[free_slot].ever = true;
             nfb++;
         } else {
-            static int n;
-            if (!n++) LOG("[vk] compat: framebuffer table full\n");  // (that framebuffer then leaks)
+            vkDestroyFramebuffer(g_vk.dev, fb, NULL);
+            FATAL("[vk] compatibility framebuffer table exhausted (%d entries)\n", FB_TAB);
         }
     }
     pthread_mutex_unlock(&rp_lock);

@@ -33,26 +33,35 @@ static VkAccessFlags access1(VkAccessFlags2 a) {
 
 void vkc_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *d) {
     // (a combined depth + stencil image: both aspects, compat_rp.c vkc_image_is_ds)
-    VkImageMemoryBarrier2 fixed[32];
+    VkImageMemoryBarrier2 *fixed = NULL;
     VkDependencyInfo dd;
-    for (uint32_t i = 0; i < d->imageMemoryBarrierCount && i < 32; i++) {
+    for (uint32_t i = 0; i < d->imageMemoryBarrierCount; i++) {
         VkImageAspectFlags as = d->pImageMemoryBarriers[i].subresourceRange.aspectMask;
         const VkImageAspectFlags ds = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
         if (!(as & ds) || (as & ds) == ds || !vkc_image_is_ds(d->pImageMemoryBarriers[i].image)) continue;
         if (d != &dd) {
-            memcpy(fixed, d->pImageMemoryBarriers, (d->imageMemoryBarrierCount < 32 ? d->imageMemoryBarrierCount : 32) * sizeof *fixed);
+            fixed = malloc((size_t)d->imageMemoryBarrierCount * sizeof *fixed);
+            if (!fixed) FATAL("[vk] cannot allocate %u image barriers\n", d->imageMemoryBarrierCount);
+            memcpy(fixed, d->pImageMemoryBarriers, (size_t)d->imageMemoryBarrierCount * sizeof *fixed);
             dd = *d, dd.pImageMemoryBarriers = fixed, d = &dd;
         }
         fixed[i].subresourceRange.aspectMask |= ds;
     }
-    if (!g_vkc.sync1) { vkp_vkCmdPipelineBarrier2(cb, d); return; }
+    if (!g_vkc.sync1) {
+        vkp_vkCmdPipelineBarrier2(cb, d);
+        free(fixed);
+        return;
+    }
     VkPipelineStageFlags2 src = 0, dst = 0;
-    VkMemoryBarrier mb[8];
-    VkBufferMemoryBarrier bb[8];
-    VkImageMemoryBarrier ib[16];
-    uint32_t nm = d->memoryBarrierCount < 8 ? d->memoryBarrierCount : 8;
-    uint32_t nb = d->bufferMemoryBarrierCount < 8 ? d->bufferMemoryBarrierCount : 8;
-    uint32_t ni = d->imageMemoryBarrierCount < 16 ? d->imageMemoryBarrierCount : 16;
+    VkMemoryBarrier *mb = d->memoryBarrierCount ? calloc(d->memoryBarrierCount, sizeof *mb) : NULL;
+    VkBufferMemoryBarrier *bb = d->bufferMemoryBarrierCount ? calloc(d->bufferMemoryBarrierCount, sizeof *bb) : NULL;
+    VkImageMemoryBarrier *ib = d->imageMemoryBarrierCount ? calloc(d->imageMemoryBarrierCount, sizeof *ib) : NULL;
+    if ((d->memoryBarrierCount && !mb) || (d->bufferMemoryBarrierCount && !bb) || (d->imageMemoryBarrierCount && !ib))
+        FATAL("[vk] cannot allocate compatibility barrier arrays (%u/%u/%u)\n", d->memoryBarrierCount,
+              d->bufferMemoryBarrierCount, d->imageMemoryBarrierCount);
+    uint32_t nm = d->memoryBarrierCount;
+    uint32_t nb = d->bufferMemoryBarrierCount;
+    uint32_t ni = d->imageMemoryBarrierCount;
     for (uint32_t i = 0; i < nm; i++) {
         const VkMemoryBarrier2 *m = &d->pMemoryBarriers[i];
         src |= m->srcStageMask, dst |= m->dstStageMask;
@@ -79,19 +88,26 @@ void vkc_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *d) {
                                        .subresourceRange = m->subresourceRange};
     }
     vkCmdPipelineBarrier(cb, stage1(src, true), stage1(dst, false), d->dependencyFlags, nm, mb, nb, bb, ni, ib);
+    free(mb);
+    free(bb);
+    free(ib);
+    free(fixed);
 }
 
 VkResult vkc_QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *si, VkFence fence) {
     if (!g_vkc.sync1) return vkp_vkQueueSubmit2(q, n, si, fence);
     for (uint32_t k = 0; k < n; k++) {  // (one VkSubmitInfo at a time: the backend submits one)
         const VkSubmitInfo2 *s = &si[k];
+        if (s->commandBufferInfoCount > 8 || s->waitSemaphoreInfoCount > 4 || s->signalSemaphoreInfoCount > 4)
+            FATAL("[vk] compatibility submit exceeds fixed limits (%u/%u/%u)\n", s->commandBufferInfoCount,
+                  s->waitSemaphoreInfoCount, s->signalSemaphoreInfoCount);
         VkCommandBuffer cbs[8];
         VkSemaphore ws[4], ss[4];
         uint64_t wv[4], sv[4];
         VkPipelineStageFlags wst[4];
-        uint32_t ncb = s->commandBufferInfoCount < 8 ? s->commandBufferInfoCount : 8;
-        uint32_t nw = s->waitSemaphoreInfoCount < 4 ? s->waitSemaphoreInfoCount : 4;
-        uint32_t ns = s->signalSemaphoreInfoCount < 4 ? s->signalSemaphoreInfoCount : 4;
+        uint32_t ncb = s->commandBufferInfoCount;
+        uint32_t nw = s->waitSemaphoreInfoCount;
+        uint32_t ns = s->signalSemaphoreInfoCount;
         for (uint32_t i = 0; i < ncb; i++) cbs[i] = s->pCommandBufferInfos[i].commandBuffer;
         for (uint32_t i = 0; i < nw; i++) {
             ws[i] = s->pWaitSemaphoreInfos[i].semaphore, wv[i] = s->pWaitSemaphoreInfos[i].value;

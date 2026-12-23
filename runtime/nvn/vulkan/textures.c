@@ -564,7 +564,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
 }
 
 static void defer(Dead d) {
-    if (ndead == cap_dead) { cap_dead = cap_dead ? cap_dead * 2 : 256; dead = realloc(dead, cap_dead * sizeof *dead); }
+    if (ndead == cap_dead) {
+        int nc = cap_dead ? cap_dead * 2 : 256;
+        Dead *nd = realloc(dead, (size_t)nc * sizeof *dead);
+        if (!nd) FATAL("[vk] cannot grow deferred texture list to %d entries\n", nc);
+        dead = nd, cap_dead = nc;
+    }
     d.seq = vk_pending_seq() + VK_DEAD_MARGIN;
     dead[ndead++] = d;
 }
@@ -591,7 +596,12 @@ static void destroy_image(TexBackend *b) {
 static TexBackend **g_live;
 static int g_nlive, g_cap_live;
 static void live_add(NvnTexture *t, TexBackend *b) {
-    if (g_nlive == g_cap_live) { g_cap_live = g_cap_live ? g_cap_live * 2 : 1024; g_live = realloc(g_live, g_cap_live * sizeof *g_live); }
+    if (g_nlive == g_cap_live) {
+        int nc = g_cap_live ? g_cap_live * 2 : 1024;
+        TexBackend **nl = realloc(g_live, (size_t)nc * sizeof *g_live);
+        if (!nl) FATAL("[vk] cannot grow live texture list to %d entries\n", nc);
+        g_live = nl, g_cap_live = nc;
+    }
     g_live[g_nlive++] = b;
     b->reg = g_nlive;
     b->owner = t;
@@ -703,7 +713,9 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
     DIR *d = opendir(dir);
     if (!d) return;
     if (s->nfold >= 4096) { closedir(d); return; }
-    s->fold = realloc(s->fold, (s->nfold + 1) * sizeof *s->fold);
+    char (*nf)[400] = realloc(s->fold, (size_t)(s->nfold + 1) * sizeof *s->fold);
+    if (!nf) FATAL("[tex] cannot grow texture-pack folder list\n");
+    s->fold = nf;
     uint16_t me = (uint16_t)s->nfold++;
     snprintf(s->fold[me], sizeof s->fold[me], "%s", dir);
     char (*sub)[400] = malloc(64 * sizeof *sub);  // (heap: the render thread's stack is small)
@@ -712,7 +724,12 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
         unsigned long long h;
         char ext[8] = "";
         if (strlen(de->d_name) == 20 && sscanf(de->d_name, "%16llx.%4s", &h, ext) == 2 && (!strcmp(ext, "png") || !strcmp(ext, "dds"))) {
-            if (s->n == *cap) { *cap = *cap ? *cap * 2 : 1024; *e = realloc(*e, *cap * sizeof **e); }
+            if (s->n == *cap) {
+                int nc = *cap ? *cap * 2 : 1024;
+                HdEnt *ne = realloc(*e, (size_t)nc * sizeof **e);
+                if (!ne) FATAL("[tex] cannot grow texture-pack entry list to %d entries\n", nc);
+                *e = ne, *cap = nc;
+            }
             (*e)[s->n++] = (HdEnt){h, me};
             continue;
         }
@@ -1222,7 +1239,12 @@ static int hd_done_n, hd_done_cap;
 static void hd_queue_dump(NvnTexture *t, uint64_t h) {
     for (int i = 0; i < hd_done_n; i++) if (hd_done[i] == h) return;
     if (hd_qn == 4096) return;
-    if (hd_done_n == hd_done_cap) { hd_done_cap = hd_done_cap ? hd_done_cap * 2 : 1024; hd_done = realloc(hd_done, hd_done_cap * sizeof *hd_done); }
+    if (hd_done_n == hd_done_cap) {
+        int nc = hd_done_cap ? hd_done_cap * 2 : 1024;
+        uint64_t *nd = realloc(hd_done, (size_t)nc * sizeof *hd_done);
+        if (!nd) FATAL("[tex] cannot grow texture dump list to %d entries\n", nc);
+        hd_done = nd, hd_done_cap = nc;
+    }
     hd_done[hd_done_n++] = h;
     hd_q[hd_qn++] = (HdDump){t, h};
 }
@@ -1575,6 +1597,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             if (b->astc_bw) {  // blocks -> linear block rows -> RGBA8 texels
                 const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
                 uint8_t *blocks = malloc((uint64_t)l.wb * l.hb * 16);
+                if (!blocks) FATAL("[tex] cannot allocate ASTC staging buffer\n");
                 if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(blocks + (uint64_t)y * l.wb * 16, src + (uint64_t)y * t->stride, l.wb * 16);
                 else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, 16, l.block_height_log2, l.block_depth_log2);
                 if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * 16);
@@ -1594,10 +1617,16 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             uint32_t out_row = expand ? l.wb * 4 : row;
             VkSpan s = vk_transient((uint64_t)out_row * l.hb * l.d, 16);
             uint8_t *lin = expand ? malloc(sz) : s.ptr;
+            if (expand && !lin) FATAL("[tex] cannot allocate texture unpack buffer (%llu bytes)\n", (unsigned long long)sz);
             const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
             Unpack u = {src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2, row, t->stride, linear};
             if (!expand && !(b->tp > 0 && layer == 0) && unpack_threads()) {  // (done before the submission: above)
-                if (up_n == up_cap) up_q = realloc(up_q, sizeof *up_q * (up_cap = up_cap ? up_cap * 2 : 256));
+                if (up_n == up_cap) {
+                    int nc = up_cap ? up_cap * 2 : 256;
+                    Unpack *nq = realloc(up_q, (size_t)nc * sizeof *up_q);
+                    if (!nq) FATAL("[tex] cannot grow texture unpack queue to %d entries\n", nc);
+                    up_q = nq, up_cap = nc;
+                }
                 up_q[up_n++] = u;
                 up_bytes += sz;
             } else unpack_one(&u);

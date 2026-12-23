@@ -18,13 +18,13 @@ image() {  # arch -> tag (built once, then cached by podman)
 }
 run() {  # image, command...: the checkout mounted at /src
     local img=$1; shift
-    podman run --rm --arch "${img##*:}" -v "$PWD:/src" -w /src -e SYSROOT=/src/build/linux/aarch64/sysroot "$img" "$@"
+    podman run --rm --arch "${img##*:}" -v "$PWD:/src:Z" -w /src -e SYSROOT=/src/build/linux/aarch64/sysroot "$img" "$@"
 }
 
 if [ "$ARCH" = "$(uname -m)" ]; then  # native: one container of this arch does it all
     IMG=$(image "$PODARCH")
-    run "$IMG" tools/linux/rando_helper.sh "$ARCH"
-    run "$IMG" tools/linux/package.sh "$ARCH"
+    run "$IMG" bash tools/linux/rando_helper.sh "$ARCH"
+    run "$IMG" bash tools/linux/package.sh "$ARCH"
     exit 0
 fi
 AMD=$(image amd64)
@@ -44,8 +44,8 @@ if [ "$ARCH" = aarch64 ]; then
         done
         touch "$S/.ok"
     fi
-    run "$ARM" tools/linux/rando_helper.sh aarch64
+    run "$ARM" bash tools/linux/rando_helper.sh aarch64
 else
-    run "$AMD" tools/linux/rando_helper.sh x86_64
+    run "$AMD" bash tools/linux/rando_helper.sh x86_64
 fi
-run "$AMD" tools/linux/package.sh "$ARCH"
+run "$AMD" bash tools/linux/package.sh "$ARCH"

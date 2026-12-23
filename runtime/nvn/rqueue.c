@@ -354,6 +354,7 @@ static void fences_add(Fences *f, uint64_t guest) {
     if (f->n == f->cap) {
         int nc = f->cap * 2;
         uint64_t *np = malloc(sizeof *np * (size_t)nc);
+        if (!np) FATAL("[rq] cannot grow fence list to %d entries\n", nc);
         memcpy(np, f->p, sizeof *np * (size_t)f->n);
         if (f->p != f->v) free(f->p);
         f->p = np, f->cap = nc;
@@ -397,6 +398,7 @@ uint64_t rq_submit_lists(const uint64_t *handles, int n) {
     f.p = f.v;
     for (int i = 0; i < n; i++) prescan(handles[i], &f, 0);
     Item it = {.kind = IT_EXEC, .lists = malloc(sizeof *it.lists * (size_t)n), .nlists = n};
+    if (!it.lists) FATAL("[rq] cannot allocate %d command-list handles\n", n);
     memcpy(it.lists, handles, sizeof *it.lists * (size_t)n);
     uint64_t q = enqueue(&it, f.p, f.n);
     if (f.p != f.v) free(f.p);

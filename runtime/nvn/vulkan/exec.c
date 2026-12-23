@@ -948,7 +948,9 @@ static Chunk *chunks;
 static int nchunks, active = -1;
 
 static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    Chunk *nc = realloc(chunks, (size_t)(nchunks + 1) * sizeof *chunks);
+    if (!nc) FATAL("[vk] cannot grow transient ring to %d chunks\n", nchunks + 1);
+    chunks = nc;
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
@@ -2704,6 +2706,7 @@ static void prep_put(PrepEnt **t, size_t *cap, size_t *n, uint64_t key, void *ob
     if (*n * 2 >= *cap) {
         size_t nc = *cap ? *cap * 2 : 1024;
         PrepEnt *nt = calloc(nc, sizeof *nt);
+        if (!nt) FATAL("[vk] cannot grow shader preparation table to %zu entries\n", nc);
         for (size_t i = 0; i < *cap; i++)
             if ((*t)[i].key) {
                 size_t j = (*t)[i].key & (nc - 1);
@@ -2749,6 +2752,7 @@ static KvEnt *kv_find(KvTab *k, uint64_t key) {  // key's entry, or the empty on
         if (!start) start = ENV("LARECOMP_VK_KV_START") ? (uint32_t)atoi(ENV("LARECOMP_VK_KV_START")) : 4096;
         if (start < 16 || (start & (start - 1))) start = 4096;  // (the probe masks with cap - 1)
         k->cap = start, k->t = calloc(k->cap, sizeof *k->t);
+        if (!k->t) FATAL("[vk] cannot allocate program cache (%u entries)\n", k->cap);
     }
     uint32_t i = (uint32_t)(key ^ (key >> 31)) & (k->cap - 1);
     while (k->t[i].key && k->t[i].key != key) i = (i + 1) & (k->cap - 1);
@@ -2760,6 +2764,7 @@ static void kv_set(KvTab *k, KvEnt *e, uint64_t key, void *val) {  // e: kv_find
             KvEnt *old = k->t;
             uint32_t oc = k->cap;
             k->cap *= 2, k->t = calloc(k->cap, sizeof *k->t);
+            if (!k->t) FATAL("[vk] cannot grow program cache to %u entries\n", k->cap);
             for (uint32_t i = 0; i < oc; i++) if (old[i].key) *kv_find(k, old[i].key) = old[i];
             free(old);
             e = kv_find(k, key);

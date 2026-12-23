@@ -392,7 +392,10 @@ static VkDescriptorSet pools_alloc(Pools *s, VkDescriptorSetLayout layout) {
     ADD(r_set_allocs, 1);
     struct SetStock *e = NULL;
     if (set_batch || set_recycle) {
-        if (!s->stock) s->stock = calloc(STOCK_TAB, sizeof *s->stock);
+        if (!s->stock) {
+            s->stock = calloc(STOCK_TAB, sizeof *s->stock);
+            if (!s->stock) FATAL("[vk] cannot allocate descriptor-set stock table\n");
+        }
         uintptr_t h = (uintptr_t)layout;
         h ^= h >> 17;
         h *= 0x9E3779B97F4A7C15ull;
@@ -409,12 +412,15 @@ static VkDescriptorSet pools_alloc(Pools *s, VkDescriptorSetLayout layout) {
         if (e->count + want > e->cap) {
             uint32_t nc = e->cap ? e->cap * 2 : 32;
             while (nc < e->count + want) nc *= 2;
-            e->sets = realloc(e->sets, nc * sizeof *e->sets);
+            VkDescriptorSet *sets = realloc(e->sets, (size_t)nc * sizeof *e->sets);
+            if (!sets) FATAL("[vk] cannot grow descriptor-set stock to %u entries\n", nc);
+            e->sets = sets;
             e->cap = nc;
         }
         if (!alloc_sets(s, layout, want, e->sets + e->count)) {  // (pools exhausted for a batch: one)
             want = 1;
-            alloc_sets(s, layout, 1, e->sets + e->count);
+            if (!alloc_sets(s, layout, 1, e->sets + e->count))
+                FATAL("[vk] descriptor pools exhausted for layout %p\n", (void *)layout);
         }
         e->count += want;
         return e->sets[e->next++];
@@ -477,6 +483,7 @@ VkDescriptorSet rec_alloc_set(int slot, VkDescriptorSetLayout layout) {
     if (on <= 0) return pools_alloc(&pools[slot], layout);
     ENQ_T0();
     uint32_t i = rset_next++;
+    if (i >= RSETS) FATAL("[vk] recorder descriptor stand-in table exhausted\n");
     AllocSetArgs *a = push(alloc_set_run, sizeof *a, 0);
     *a = (AllocSetArgs){layout, (uint32_t)slot, i};
     commit();

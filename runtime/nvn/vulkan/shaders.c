@@ -28,6 +28,17 @@ static uint64_t src_hash(const char *src, int stage) {
     return h;
 }
 
+static pthread_once_t cache_dirs_once = PTHREAD_ONCE_INIT;
+static void make_cache_dirs(void) {
+    mkdir("cache", 0755);
+    mkdir("cache/spirv", 0755);
+}
+static pthread_once_t cache_setting_once = PTHREAD_ONCE_INIT;
+static int spirv_cache_disabled;
+static void init_cache_setting(void) {
+    spirv_cache_disabled = ENV("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
+}
+
 static uint32_t *cache_load(uint64_t h, size_t *nwords) {
     char path[64];
     snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);
@@ -45,11 +56,11 @@ static uint32_t *cache_load(uint64_t h, size_t *nwords) {
 }
 
 static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
-    static int made;
-    if (!made) { made = 1; mkdir("cache", 0755); mkdir("cache/spirv", 0755); }
+    pthread_once(&cache_dirs_once, make_cache_dirs);
     char path[64], tmp[80];
     snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);
-    snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)&made ^ (unsigned long long)(uintptr_t)spv);
+    snprintf(tmp, sizeof tmp, "%s.%llx", path,
+             (unsigned long long)(uintptr_t)&cache_dirs_once ^ (unsigned long long)(uintptr_t)spv);
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     bool ok = fwrite(spv, 4, nwords, f) == nwords;
@@ -76,6 +87,7 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
     size_t n = *nwords, insert = 0, count = 0;
     uint32_t bound = spv[3];
     uint8_t *done = calloc(bound, 1);  // already decorated (glslang does it for what it traces from precise)
+    if (!done) FATAL("[shader] cannot allocate SPIR-V decoration table (%u entries)\n", bound);
     for (size_t i = 5; i < n;) {
         uint32_t wc = spv[i] >> 16, op = spv[i] & 0xFFFF;
         if (!wc) break;
@@ -91,6 +103,7 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
     }
     if (!insert || !count) { free(done); return spv; }
     uint32_t *out = malloc((n + count * 3) * 4);
+    if (!out) FATAL("[shader] cannot allocate expanded SPIR-V module (%zu words)\n", n + count * 3);
     memcpy(out, spv, insert * 4);
     size_t o = insert;
     for (size_t i = 5; i < n;) {
@@ -121,13 +134,14 @@ __thread int vk_spirv_opt_perf;
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
     uint64_t h = src_hash(src, stage);
     if (vk_spirv_opt_perf) h = (h ^ 0x9E3779B97F4A7C15ull) * 0x100000001B3ull;  // (its own cache entry)
-    static int nocache = -1;
-    if (nocache < 0) nocache = ENV("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
-    uint32_t *out = nocache ? NULL : cache_load(h, nwords);
+    pthread_once(&cache_setting_once, init_cache_setting);
+    uint32_t *out = spirv_cache_disabled ? NULL : cache_load(h, nwords);
     if (out) return out;
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
+    if (!comp) FATAL("[shader] shaderc compiler initialization failed for %s\n", name);
     shaderc_compile_options_t o = shaderc_compile_options_initialize();
+    if (!o) FATAL("[shader] shaderc options initialization failed for %s\n", name);
     shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan,  // (SPIR-V 1.6 / 1.5: compat.c)
                                            g_vkc.api >= VK_API_VERSION_1_3 ? shaderc_env_version_vulkan_1_3 : shaderc_env_version_vulkan_1_2);
     shaderc_compile_options_set_optimization_level(o, ENV("LARECOMP_VK_OPT") || vk_spirv_opt_perf ? shaderc_optimization_level_performance
@@ -140,10 +154,11 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     } else {
         size_t n = shaderc_result_get_length(r);
         out = malloc(n);
+        if (!out) FATAL("[shader] cannot allocate %zu bytes for %s\n", n, name);
         memcpy(out, shaderc_result_get_bytes(r), n);
         *nwords = n / 4;
         if (stage == STAGE_VERTEX) out = no_contraction(out, nwords);
-        if (!nocache) cache_store(h, out, *nwords);
+        if (!spirv_cache_disabled) cache_store(h, out, *nwords);
     }
     shaderc_result_release(r);
     return out;
@@ -154,6 +169,7 @@ VkShaderModule vk_module(const uint32_t *spv, size_t nwords) {
     uint32_t *salted = NULL;
     if (g_vk_spirv_salt && nwords > 5) {
         salted = malloc(nwords * 4);
+        if (!salted) FATAL("[shader] cannot allocate salted SPIR-V module (%zu words)\n", nwords);
         memcpy(salted, spv, nwords * 4);
         salted[2] ^= g_vk_spirv_salt << 16;  // (the generator's tool id: read by no one)
     }
