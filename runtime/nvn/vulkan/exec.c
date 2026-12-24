@@ -8175,7 +8175,7 @@ static bool wait_scene(_Atomic int *state) {
     if (atomic_load(state) == 0) queued_job(state, false, NULL);  // (its build next: skipped for a frame or two, not until
                                                              // the whole queue is done; 2: failed, nothing queued)
     static double budget_ms = -1;
-    if (budget_ms < 0) budget_ms = ENV("LARECOMP_VK_SCENE_WAIT_MS") ? atof(ENV("LARECOMP_VK_SCENE_WAIT_MS")) : 6;
+    if (budget_ms < 0) budget_ms = ENV("LARECOMP_VK_SCENE_WAIT_MS") ? atof(ENV("LARECOMP_VK_SCENE_WAIT_MS")) : 12;
     static uint64_t frame = ~0ull, spent_ns;
     uint64_t f = renderer_present_count();
     if (f != frame) frame = f, spent_ns = 0;
