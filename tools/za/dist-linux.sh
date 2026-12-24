@@ -1,8 +1,7 @@
 #!/bin/bash
 # ZA Recomp release for Linux x86-64, built natively (the Linux counterpart of tools/za/dist.sh):
-# build/dist/ZA Recomp-<version>-linux-x86_64.AppImage, and from the same files ZA Recomp-<version>-linux-x86_64.zip
-# (a folder to unpack anywhere: no FUSE needed) and zarecomp_<version>_amd64.deb (Debian / Ubuntu / Mint: installs into
-# /opt/zarecomp, with a zarecomp command and a menu entry). No game code or game files: the start screen reads the player's
+# build/dist/ZA Recomp-<version>-linux-x86_64.AppImage. ZIP and DEB generation remain opt-in for maintainers
+# (ZIP=1 / DEB=1). No game code or game files: the start screen reads the player's
 # own .xci / .nsp with their prod.keys (zaimport/) or an extracted exefs + romfs, and recompiles the game on their
 # machine (lasgen/ = tools/gen.py frozen by PyInstaller, zig/ = the compiler, gamelib-src/ = the headers it includes).
 # Built against this machine's glibc: the AppImage runs on distributions at least as new (Linux Mint 22 / Ubuntu 24.04
@@ -11,7 +10,7 @@
 # Needs: what tools/za/build-linux.sh checks, the .NET 8 SDK (dotnet-sdk-8.0: the importer, self-contained so players
 # need no .NET) and patchelf. Downloads once, pinned and hash-checked where the tools allow: zig (tools/fetch_zig.sh),
 # appimagetool and its runtime (as tools/linux/package.sh), the helpers' Python packages (PyPI), LibHac (NuGet).
-# ZAIMPORT=0: no importer (a test build: extracted game files only). ZIP=0 / DEB=0: no .zip / no .deb.
+# ZAIMPORT=0: no importer (a test build: extracted game files only). ZIP=1 / DEB=1: opt-in packages.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ARCH=x86_64
@@ -22,8 +21,8 @@ APPDIR=$L/za-AppDir
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
 OUT="build/dist/ZA Recomp-$VERSION-linux-$ARCH.AppImage"
 ZAIMPORT=${ZAIMPORT:-1}
-ZIP=${ZIP:-1}
-DEB=${DEB:-1}
+ZIP=${ZIP:-0}
+DEB=${DEB:-0}
 PY=${PYTHON:-python3}  # (the helpers' venvs; e.g. PYTHON=python3.12 in tools/linux/Containerfile's image)
 
 for t in patchelf llvm-strip readelf objdump $([ "$ZIP" = 1 ] && echo zip) $([ "$DEB" = 1 ] && echo dpkg-deb); do
@@ -151,9 +150,6 @@ rm -f "$OUT"
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH build/linux/src/appimagetool-x86_64.AppImage --no-appstream \
     --runtime-file build/linux/src/runtime-x86_64 "$APPDIR" "$OUT"
 ls -la "$OUT"
-
-# The tarball and AppImage contain the same portable folder; neither needs APPIMAGE to run.
-tar -czf "build/dist/ZA Recomp-$VERSION-linux-$ARCH.tar.gz" -C "$APPDIR" .
 
 # ---- zip: the same folder with zarecomp as its entry point
 if [ "$ZIP" = 1 ]; then
